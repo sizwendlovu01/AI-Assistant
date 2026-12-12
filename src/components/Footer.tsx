@@ -25,42 +25,22 @@ const Footer = () => {
           </div>
 
           {/* Links */}
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-x-12 gap-y-2 text-sm">
-            <Link
-              href="/about"
-              className="text-muted-foreground hover:text-primary transition-colors"
-            >
-              About
+          {/* Links (only routes that exist in the app) */}
+          <div className="grid grid-cols-3 gap-x-12 gap-y-2 text-sm">
+            <Link href="/" className="text-muted-foreground hover:text-primary transition-colors">
+              Home
             </Link>
             <Link
-              href="/terms"
+              href="/generate-program"
               className="text-muted-foreground hover:text-primary transition-colors"
             >
-              Terms
+              Generate
             </Link>
             <Link
-              href="/privacy"
+              href="/profile"
               className="text-muted-foreground hover:text-primary transition-colors"
             >
-              Privacy
-            </Link>
-            <Link
-              href="/contact"
-              className="text-muted-foreground hover:text-primary transition-colors"
-            >
-              Contact
-            </Link>
-            <Link
-              href="/blog"
-              className="text-muted-foreground hover:text-primary transition-colors"
-            >
-              Blog
-            </Link>
-            <Link
-              href="/help"
-              className="text-muted-foreground hover:text-primary transition-colors"
-            >
-              Help
+              Profile
             </Link>
           </div>
 

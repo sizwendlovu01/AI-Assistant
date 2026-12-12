@@ -1,7 +1,10 @@
-import { mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./_generated/server";
 import { v } from "convex/values";
 
-export const createPlan = mutation({
+const MAX_PLANS_RETURNED = 100;
+
+// Internal: only the authenticated coach.generatePlan action may create plans.
+export const createPlan = internalMutation({
   args: {
     userId: v.string(),
     name: v.string(),
@@ -42,21 +45,38 @@ export const createPlan = mutation({
       await ctx.db.patch(plan._id, { isActive: false });
     }
 
-    const planId = await ctx.db.insert("plans", args);
-
-    return planId;
+    return await ctx.db.insert("plans", args);
   },
 });
 
+// Returns the plans of the signed-in user only. The caller's identity comes from
+// the verified Clerk JWT, never from the arguments. `userId` is still accepted so
+// older clients keep working, but it must match the signed-in user.
 export const getUserPlans = query({
-  args: { userId: v.string() },
+  args: { userId: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const plans = await ctx.db
-      .query("plans")
-      .withIndex("by_user_id", (q) => q.eq("userId", args.userId))
-      .order("desc")
-      .collect();
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return [];
 
-    return plans;
+    const userId = identity.subject;
+    if (args.userId !== undefined && args.userId !== userId) return [];
+
+    return await ctx.db
+      .query("plans")
+      .withIndex("by_user_id", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(MAX_PLANS_RETURNED);
+  },
+});
+
+// Internal: how many plans a user created since `since`, counting at most `limit`.
+export const countRecentPlans = internalQuery({
+  args: { userId: v.string(), since: v.number(), limit: v.number() },
+  handler: async (ctx, args) => {
+    const recent = await ctx.db
+      .query("plans")
+      .withIndex("by_user_id", (q) => q.eq("userId", args.userId).gte("_creationTime", args.since))
+      .take(args.limit);
+    return recent.length;
   },
 });

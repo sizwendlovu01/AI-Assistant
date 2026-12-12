@@ -1,7 +1,9 @@
-import { UserResource } from "@clerk/types";
+import type { useUser } from "@clerk/nextjs";
 import CornerElements from "./CornerElements";
 
-const ProfileHeader = ({ user }: { user: UserResource | null | undefined }) => {
+type ClerkUser = ReturnType<typeof useUser>["user"];
+
+const ProfileHeader = ({ user }: { user: ClerkUser | undefined }) => {
   if (!user) return null;
   return (
     <div className="mb-10 relative backdrop-blur-sm border border-border  p-6">

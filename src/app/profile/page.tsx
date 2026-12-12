@@ -1,7 +1,7 @@
 "use client";
 
 import { useUser } from "@clerk/nextjs";
-import { useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import { useState } from "react";
 import ProfileHeader from "@/components/ProfileHeader";
@@ -18,23 +18,47 @@ import {
 } from "@/components/ui/accordion";
 
 const ProfilePage = () => {
-  const { user } = useUser();
-  const userId = user?.id as string;
+  const { user, isLoaded } = useUser();
+  const { isAuthenticated, isLoading: isConvexAuthLoading } = useConvexAuth();
 
-  const allPlans = useQuery(api.plans.getUserPlans, { userId });
+  // Only query once Convex has verified the Clerk session; the server derives the
+  // user from that session, so plans of other users can never be requested.
+  const allPlans = useQuery(
+    api.plans.getUserPlans,
+    user && isAuthenticated ? { userId: user.id } : "skip"
+  );
   const [selectedPlanId, setSelectedPlanId] = useState<null | string>(null);
 
-  const activePlan = allPlans?.find((plan) => plan.isActive);
+  const isLoading =
+    !isLoaded ||
+    (!!user && (isConvexAuthLoading || (isAuthenticated && allPlans === undefined)));
+  const isConvexAuthFailed = isLoaded && !!user && !isConvexAuthLoading && !isAuthenticated;
+
+  const activePlan = allPlans?.find((plan) => plan.isActive) ?? allPlans?.[0];
 
   const currentPlan = selectedPlanId
-    ? allPlans?.find((plan) => plan._id === selectedPlanId)
+    ? (allPlans?.find((plan) => plan._id === selectedPlanId) ?? activePlan)
     : activePlan;
 
   return (
     <section className="relative z-10 pt-12 pb-32 flex-grow container mx-auto px-4">
       <ProfileHeader user={user} />
 
-      {allPlans && allPlans?.length > 0 ? (
+      {isLoading ? (
+        <div className="relative backdrop-blur-sm border border-border rounded-lg p-10 text-center font-mono text-muted-foreground">
+          <CornerElements />
+          Loading your fitness plans...
+        </div>
+      ) : isConvexAuthFailed ? (
+        <div className="relative backdrop-blur-sm border border-destructive/50 rounded-lg p-10 text-center">
+          <CornerElements />
+          <p className="font-mono text-destructive mb-2">Could not verify your session</p>
+          <p className="text-muted-foreground max-w-md mx-auto">
+            We could not connect your account to your saved plans. Refresh the page, or sign
+            out and sign back in.
+          </p>
+        </div>
+      ) : allPlans && allPlans.length > 0 ? (
         <div className="space-y-8">
           {/* PLAN SELECTOR */}
           <div className="relative backdrop-blur-sm border border-border p-6">
