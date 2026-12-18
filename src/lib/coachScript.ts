@@ -65,7 +65,7 @@ export const COACH_QUESTIONS: CoachQuestion[] = [
 ];
 
 export const COACH_CLOSING =
-  "Thanks, that's everything I need. I'm creating your personalized workout and meal plan now. This usually takes a few seconds.";
+  "Thanks, that's everything I need. I'm creating your personalized workout and meal plan now.";
 export const COACH_DONE = "Your plan is ready! Taking you to your profile now.";
 
 // Spoken answers that carry no information and should be asked again.

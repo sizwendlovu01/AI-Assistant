@@ -1,7 +1,9 @@
 // Pure helpers for plan generation: answer cleaning, prompt building and strict
 // sanitizing of model output. No Convex functions are defined here.
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
+// Google lists gemini-3.5-flash-lite as a stable, low-latency model. In testing
+// it built plans in 3-6 s while gemini-3.6-flash was often overloaded.
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 const MAX_FIELD_LENGTH = 200;
 

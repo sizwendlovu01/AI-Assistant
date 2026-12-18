@@ -5,7 +5,10 @@ import schema from "./schema";
 
 const { generateContent, getGenerativeModel } = vi.hoisted(() => {
   const generateContent = vi.fn();
-  const getGenerativeModel = vi.fn(() => ({ generateContent }));
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const getGenerativeModel = vi.fn((_params: { model: string }, _options?: unknown) => ({
+    generateContent,
+  }));
   return { generateContent, getGenerativeModel };
 });
 
@@ -92,7 +95,36 @@ describe("coach.generatePlan", () => {
     vi.stubEnv("GEMINI_MODEL", "custom-model");
     const t = convexTest(schema);
     await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
-    expect(getGenerativeModel).toHaveBeenCalledWith(expect.objectContaining({ model: "custom-model" }));
+    expect(getGenerativeModel).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "custom-model" }),
+      expect.anything()
+    );
+  });
+
+  test("asks Gemini for low-thinking JSON by default", async () => {
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    expect(getGenerativeModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        generationConfig: {
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingLevel: "low" },
+        },
+      }),
+      expect.anything()
+    );
+  });
+
+  test("lets GEMINI_THINKING_LEVEL override the thinking level", async () => {
+    vi.stubEnv("GEMINI_THINKING_LEVEL", "minimal");
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    expect(getGenerativeModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        generationConfig: expect.objectContaining({ thinkingConfig: { thinkingLevel: "minimal" } }),
+      }),
+      expect.anything()
+    );
   });
 
   test("fails with a clear message when Gemini is not configured", async () => {
@@ -143,6 +175,57 @@ describe("coach.generatePlan", () => {
     expect(await t.run((ctx) => ctx.db.query("plans").collect())).toHaveLength(1);
   });
 
+  // Workout requests fail `failures` times with a 503; diet requests always work.
+  function overloadWorkout(failures: number) {
+    let workoutCalls = 0;
+    generateContent.mockImplementation(async (prompt: string) => {
+      const isDiet = prompt.includes("nutrition coach");
+      if (!isDiet && ++workoutCalls <= failures) {
+        throw new Error("[503 Service Unavailable] This model is currently experiencing high demand.");
+      }
+      return { response: { text: () => JSON.stringify(isDiet ? modelDiet : modelWorkout) } };
+    });
+  }
+  const modelsUsed = () => getGenerativeModel.mock.calls.map(([params]) => params.model);
+
+  test("retries the fast model first after a brief overload", async () => {
+    overloadWorkout(1);
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    // diet once + workout twice, all on the fast model; the slower backup is not needed
+    expect(modelsUsed()).toEqual(Array(3).fill("gemini-3.5-flash-lite"));
+    expect(await t.run((ctx) => ctx.db.query("plans").collect())).toHaveLength(1);
+  });
+
+  test("switches to the backup model while the fast model stays overloaded", async () => {
+    overloadWorkout(2);
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    expect(modelsUsed().filter((m) => m === "gemini-3.5-flash-lite")).toHaveLength(3);
+    expect(modelsUsed()).toContain("gemini-3.6-flash");
+    expect(await t.run((ctx) => ctx.db.query("plans").collect())).toHaveLength(1);
+  });
+
+  test("lets GEMINI_FALLBACK_MODEL choose the fallback model", async () => {
+    vi.stubEnv("GEMINI_FALLBACK_MODEL", "custom-fallback");
+    overloadWorkout(2);
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    expect(getGenerativeModel).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "custom-fallback" }),
+      expect.anything()
+    );
+  });
+
+  test("gives each Gemini request a time limit so a stuck call cannot hang the app", async () => {
+    const t = convexTest(schema);
+    await t.withIdentity(alice).action(api.coach.generatePlan, { answers });
+    expect(getGenerativeModel).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ timeout: 15000 })
+    );
+  });
+
   test("retries when Gemini returns an unusable plan once", async () => {
     let workoutCalls = 0;
     generateContent.mockImplementation(async (prompt: string) => {
@@ -164,5 +247,5 @@ describe("coach.generatePlan", () => {
       t.withIdentity(alice).action(api.coach.generatePlan, { answers })
     ).rejects.toThrow(/couldn't generate your plan/i);
     expect(await t.run((ctx) => ctx.db.query("plans").collect())).toHaveLength(0);
-  });
+  }, 20_000); // waits through every retry pause
 });

@@ -2,14 +2,14 @@
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { canSpeak, speak, stopSpeaking } from "@/lib/browserVoice";
 import {
   canListen,
-  canSpeak,
-  listenOnce,
-  speak,
-  stopSpeaking,
+  listenForAnswer,
+  preferredEnglishLang,
   type Listening,
-} from "@/lib/browserVoice";
+  type ListenStatus,
+} from "@/lib/speechListener";
 import {
   COACH_CLOSING,
   COACH_DONE,
@@ -27,6 +27,38 @@ import { api } from "../../../convex/_generated/api";
 
 type Message = { role: "assistant" | "user"; content: string };
 
+// Plain-language microphone status, so the user can see whether they are heard.
+function describeMicStatus(status: ListenStatus, lang: string): string {
+  switch (status.kind) {
+    case "starting":
+      return "Microphone: starting...";
+    case "mic-on":
+      return `Microphone on (${lang}). Speak whenever you're ready.`;
+    case "sound":
+      return "Microphone: hearing sound...";
+    case "speech":
+      return "Microphone: hearing your voice...";
+    case "error":
+      switch (status.code) {
+        case "network":
+          return "Microphone error: the browser's speech service can't be reached. Check your internet connection.";
+        case "no-speech":
+          return "Microphone: no speech detected. Try speaking a little closer to the microphone.";
+        case "language-not-supported":
+          return `Microphone error: this browser can't recognise ${lang}.`;
+        case "not-allowed":
+        case "service-not-allowed":
+          return "Microphone error: access is blocked. Allow the microphone in the address bar.";
+        case "audio-capture":
+          return "Microphone error: no microphone was found.";
+        case "aborted":
+          return "Microphone: stopped.";
+        default:
+          return `Microphone error: ${status.code}`;
+      }
+  }
+}
+
 // Times a question is asked before the coach gives up waiting for an answer.
 const MAX_ATTEMPTS = 3;
 
@@ -38,6 +70,9 @@ const GenerateProgramPage = () => {
   const [awaitingAnswer, setAwaitingAnswer] = useState(false);
   const [voiceInput, setVoiceInput] = useState(true);
   const [typedAnswer, setTypedAnswer] = useState("");
+  // Words recognised so far for the current answer, shown while the user speaks.
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [micStatus, setMicStatus] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [callEnded, setCallEnded] = useState(false);
 
@@ -64,7 +99,7 @@ const GenerateProgramPage = () => {
     if (messageContainerRef.current) {
       messageContainerRef.current.scrollTop = messageContainerRef.current.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, liveTranscript]);
 
   // navigate user to profile page after the plan is ready
   useEffect(() => {
@@ -125,6 +160,7 @@ const GenerateProgramPage = () => {
         listening?.stop();
         setIsListening(false);
         setAwaitingAnswer(false);
+        setLiveTranscript("");
         resolve(text);
       };
       answerRef.current = finish;
@@ -133,7 +169,13 @@ const GenerateProgramPage = () => {
       // Without a microphone, wait for a typed answer.
       if (micBlockedRef.current || !canListen()) return;
 
-      const listening = listenOnce();
+      // Start listening straight away so the first words are not lost.
+      const lang = preferredEnglishLang(navigator.languages ?? [navigator.language]);
+      const listening = listenForAnswer({
+        lang,
+        onInterim: setLiveTranscript,
+        onStatus: (status) => setMicStatus(describeMicStatus(status, lang)),
+      });
       listeningRef.current = listening;
       setIsListening(true);
       listening.result.then((outcome) => {
@@ -179,12 +221,18 @@ const GenerateProgramPage = () => {
       answers[question.key] = answer.trim();
     }
 
-    await say(session, COACH_CLOSING);
-    if (cancelled()) return;
-
+    // Start building the plan right away; the coach's closing line plays while
+    // it is generated instead of before.
     setGenerating(true);
+    const plan = generatePlan({ answers }).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    await say(session, COACH_CLOSING);
+
     try {
-      await generatePlan({ answers });
+      const outcome = await plan;
+      if (!outcome.ok) throw outcome.error;
       setGenerating(false);
       await say(session, COACH_DONE);
       setCallActive(false);
@@ -217,6 +265,7 @@ const GenerateProgramPage = () => {
     setStartError(null);
     setMessages([]);
     setTypedAnswer("");
+    setMicStatus(null);
     setCallEnded(false);
     setCallActive(true);
     void runConversation(session);
@@ -368,6 +417,18 @@ const GenerateProgramPage = () => {
           </Card>
         </div>
 
+        {/* ANSWER TIMING TIP: the microphone needs a moment to switch on after each question */}
+        {!callEnded && (
+          <div
+            role="note"
+            className="w-full mb-6 rounded-xl border border-primary/40 bg-primary/10 px-4 py-3 text-center text-sm text-foreground"
+          >
+            <span className="font-semibold text-primary">Tip:</span> After the coach finishes
+            each question, wait about <span className="font-semibold">4 seconds</span> before you
+            answer, so the microphone can hear every word.
+          </div>
+        )}
+
         {/* MESSAGE COINTER  */}
         {messages.length > 0 && (
           <div
@@ -383,6 +444,15 @@ const GenerateProgramPage = () => {
                   <p className="text-foreground">{msg.content}</p>
                 </div>
               ))}
+
+              {liveTranscript && (
+                <div className="message-item" aria-live="polite">
+                  <div className="font-semibold text-xs text-muted-foreground mb-1">
+                    You (speaking):
+                  </div>
+                  <p className="text-foreground/70 italic">{liveTranscript}</p>
+                </div>
+              )}
 
               {callEnded && (
                 <div className="message-item animate-fadeIn">
@@ -417,6 +487,17 @@ const GenerateProgramPage = () => {
               Send
             </Button>
           </form>
+        )}
+
+        {callActive && voiceInput && micStatus && (
+          <p
+            className={`mb-4 text-center text-sm ${
+              micStatus.startsWith("Microphone error") ? "text-destructive" : "text-muted-foreground"
+            }`}
+            aria-live="polite"
+          >
+            {micStatus}
+          </p>
         )}
 
         {callActive && !voiceInput && (
